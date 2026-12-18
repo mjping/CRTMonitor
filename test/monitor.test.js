@@ -14,12 +14,14 @@ function buildMockRow({
   startTime = "08:00",
   arriveTime = "17:30",
   lishi = "09:30",
+  buttonTextInfo = "预订",
+  canWebBuy = "Y",
   yw = "无",
   rw = "无",
   ze = "",
 }) {
   const arr = new Array(59).fill("");
-  arr[1] = "预订";
+  arr[1] = buttonTextInfo;
   arr[3] = code;
   arr[4] = fromCode;
   arr[5] = toCode;
@@ -28,7 +30,7 @@ function buildMockRow({
   arr[8] = startTime;
   arr[9] = arriveTime;
   arr[10] = lishi;
-  arr[11] = "Y";
+  arr[11] = canWebBuy;
   arr[13] = "20261231";
   arr[23] = rw;
   arr[28] = yw;
@@ -410,6 +412,81 @@ test("WebPanelServer auth, config save preserving password, check-now, and train
   } finally {
     await web.stop();
     monitor.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("presale waiting and unreleased '*' tickets do not trigger false alerts or errors", async () => {
+  const sent = [];
+  const futureDate = new Date(Date.now() + 20 * 86400000);
+  const futureYmd = `${futureDate.getFullYear()}${String(futureDate.getMonth() + 1).padStart(2, "0")}${String(futureDate.getDate()).padStart(2, "0")}`;
+
+  const rounds = [
+    [
+      buildMockRow({
+        code: "V535",
+        fromCode: "ZZQ",
+        toCode: "BJQ",
+        startTime: "08:45",
+        arriveTime: "18:01",
+        buttonTextInfo: "16点45分起售",
+        canWebBuy: "IS_TIME_NOT_BUY",
+        yw: "*",
+      }),
+      buildMockRow({
+        code: "Z229",
+        fromCode: "ZZQ",
+        toCode: "BJQ",
+        startTime: "10:47",
+        arriveTime: "19:19",
+        buttonTextInfo: "预订",
+        canWebBuy: "Y",
+        yw: "*",
+      }),
+    ],
+  ];
+
+  const { dir, cfgPath } = writeTempConfig({
+    watch: [
+      {
+        from: "株洲",
+        to: "深圳",
+        date: futureYmd,
+        trains: [{ code: "V535", seatCategory: ["硬卧"] }],
+      },
+      {
+        from: "株洲",
+        to: "深圳",
+        date: "20261231",
+        trains: [
+          { code: "V535", seatCategory: ["硬卧"] },
+          { code: "Z229", seatCategory: ["硬卧"] },
+        ],
+      },
+    ],
+    notifications: [{ type: "Lark", webhook: "https://open.feishu.cn/open-apis/bot/v2/hook/test" }],
+    interval: 2,
+    delay: 0,
+    notifyOnStart: false,
+  });
+
+  try {
+    const monitor = new TicketMonitor({
+      configPath: cfgPath,
+      cr: createFakeCR(rounds),
+      notificationRegistry: createMemoryNotificationRegistry(sent),
+    });
+    monitor.loadConfig({ notify: false });
+    await monitor.update();
+
+    assert.equal(sent.length, 0);
+    assert.equal(monitor.consecutiveErrors, 0);
+    assert.equal(monitor.latestSnapshot.length, 3);
+    assert.match(monitor.latestSnapshot[0].statusText, /未到预售期/);
+    assert.match(monitor.latestSnapshot[1].statusText, /尚未起售/);
+    assert.equal(monitor.latestSnapshot[2].remain, false);
+    monitor.stop();
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

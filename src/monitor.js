@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import yaml from "js-yaml";
+import moment from "moment";
 import ChinaRailway from "./cr.js";
 import { Notifications } from "./notifications.js";
 import { sleep, time, log, asset, getRecentLogs } from "./utils.js";
@@ -408,18 +409,32 @@ export class TicketMonitor {
   }
 
   async checkRemainTickets(trainInfo, seatCategory, checkRoundTrip) {
+    if (
+      trainInfo.canWebBuy &&
+      trainInfo.canWebBuy !== "Y" &&
+      String(trainInfo.buttonTextInfo || "").includes("起售")
+    ) {
+      return {
+        remain: false,
+        msg: `尚未起售 (${trainInfo.buttonTextInfo})`,
+      };
+    }
+
     const remainTypes = [];
     let remainTotal = 0;
     for (const type of Object.keys(trainInfo.tickets)) {
       if (seatCategory !== undefined && !seatCategory.includes(type)) {
         continue;
       }
-      if (trainInfo.tickets[type] !== "" && trainInfo.tickets[type] !== "无") {
-        remainTypes.push(`${type} ${trainInfo.tickets[type]}`);
-        if (trainInfo.tickets[type] === "有") {
+      const val = String(trainInfo.tickets[type] ?? "").trim();
+      const isAvailable =
+        val === "有" || (/^\d+$/.test(val) && parseInt(val, 10) > 0);
+      if (isAvailable) {
+        remainTypes.push(`${type} ${val}`);
+        if (val === "有") {
           remainTotal += Infinity;
         } else {
-          remainTotal += parseInt(trainInfo.tickets[type], 10);
+          remainTotal += parseInt(val, 10);
         }
       }
     }
@@ -559,6 +574,35 @@ export class TicketMonitor {
   }
 
   async searchTickets(search, roundAlerts, roundSnapshot) {
+    const targetDay = moment(search.date, "YYYYMMDD").startOf("day");
+    const today = moment().startOf("day");
+    const maxSaleDay = today.clone().add(14, "days");
+    if (targetDay.isAfter(maxSaleDay)) {
+      const openDate = targetDay.clone().subtract(14, "days").format("YYYY-MM-DD");
+      const waitText = `未到预售期（将于 ${openDate} 进入15天预售）`;
+      log.info(`跳过 ${formatDisplayDate(search.date)} ${search.from}→${search.to}：${waitText}`);
+      const list = search.trains && search.trains.length ? search.trains : [{ code: "全部车次" }];
+      for (const train of list) {
+        roundSnapshot.push({
+          date: search.date,
+          route: `${search.from}→${search.to}`,
+          code: train.code,
+          from: train.from || search.from,
+          to: train.to || search.to,
+          startTime: "-",
+          arriveTime: "-",
+          lishi: "-",
+          seatCategory: train.seatCategory || null,
+          remain: false,
+          statusText: waitText,
+          lastNotifiedState: null,
+          notifiedThisRound: false,
+          updatedAt: time(),
+        });
+      }
+      return;
+    }
+
     log.info(`查询 ${search.date} ${search.from}→${search.to} 车票：`);
     const fromCode = await this.cr.getStationCode(search.from);
     if (!fromCode) {
