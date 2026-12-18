@@ -14,6 +14,90 @@ export function formatDisplayDate(dateStr) {
   return s;
 }
 
+export function parseClockToMinutes(clockStr) {
+  const m = String(clockStr || "").trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return null;
+  const h = parseInt(m[1], 10);
+  const min = parseInt(m[2], 10);
+  if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+  return h * 60 + min;
+}
+
+export function parseDurationToMinutes(lishiStr) {
+  const m = String(lishiStr || "").trim().match(/^(\d{1,3}):(\d{2})$/);
+  if (!m) return null;
+  const h = parseInt(m[1], 10);
+  const min = parseInt(m[2], 10);
+  if (h >= 99 || min < 0 || min > 59) return null;
+  return h * 60 + min;
+}
+
+export function matchesRouteFilter(trainInfo, filter) {
+  if (!filter || typeof filter !== "object") return true;
+
+  const code = String(trainInfo.station_train_code || "").toUpperCase();
+  if (filter.excludeHighSpeed && /^[GTC]/.test(code)) {
+    return false;
+  }
+
+  const hasTimeRule = Boolean(
+    filter.startTimeMin || filter.startTimeMax || filter.arriveTimeMax
+  );
+  if (hasTimeRule) {
+    const startMin = parseClockToMinutes(trainInfo.start_time);
+    const arriveClockMin = parseClockToMinutes(trainInfo.arrive_time);
+    if (startMin === null || arriveClockMin === null) {
+      return false;
+    }
+
+    if (filter.startTimeMin) {
+      const minStart = parseClockToMinutes(filter.startTimeMin);
+      if (minStart !== null && startMin < minStart) {
+        return false;
+      }
+    }
+
+    if (filter.startTimeMax) {
+      const maxStart = parseClockToMinutes(filter.startTimeMax);
+      if (maxStart !== null && startMin > maxStart) {
+        return false;
+      }
+    }
+
+    if (filter.arriveTimeMax) {
+      const maxArrive = parseClockToMinutes(filter.arriveTimeMax);
+      if (maxArrive !== null) {
+        const durMin = parseDurationToMinutes(trainInfo.lishi);
+        // 有历时则精确计算总到达分钟，自动排除次日/隔日到达车次
+        const totalArriveMin =
+          durMin !== null
+            ? startMin + durMin
+            : arriveClockMin < startMin
+              ? arriveClockMin + 24 * 60
+              : arriveClockMin;
+        if (totalArriveMin > maxArrive) {
+          return false;
+        }
+      }
+    }
+  }
+
+  return true;
+}
+
+export function describeRouteFilter(filter) {
+  if (!filter || typeof filter !== "object") return "全部车次";
+  const parts = [];
+  if (filter.excludeHighSpeed) parts.push("非高铁");
+  if (filter.startTimeMin) parts.push(`发车≥${filter.startTimeMin}`);
+  if (filter.startTimeMax) parts.push(`发车≤${filter.startTimeMax}`);
+  if (filter.arriveTimeMax) parts.push(`当日到达≤${filter.arriveTimeMax}`);
+  if (Array.isArray(filter.seatCategory) && filter.seatCategory.length) {
+    parts.push(`席别:${filter.seatCategory.join("/")}`);
+  }
+  return parts.length ? `[自动筛选] ${parts.join(" | ")}` : "全部车次";
+}
+
 export function buildTrainStateKey(date, code, fromName, toName, seatCategory) {
   const seats = Array.isArray(seatCategory) && seatCategory.length
     ? [...seatCategory].sort().join(",")
@@ -66,6 +150,28 @@ export function validateAndNormalizeConfig(rawConfig) {
         normalizedTrain.checkRoundTrip = Boolean(train.checkRoundTrip);
         return normalizedTrain;
       });
+    }
+
+    if (search.filter && typeof search.filter === "object") {
+      const f = {};
+      if (search.filter.excludeHighSpeed) f.excludeHighSpeed = true;
+      if (search.filter.startTimeMin && parseClockToMinutes(search.filter.startTimeMin) !== null) {
+        f.startTimeMin = String(search.filter.startTimeMin).trim();
+      }
+      if (search.filter.startTimeMax && parseClockToMinutes(search.filter.startTimeMax) !== null) {
+        f.startTimeMax = String(search.filter.startTimeMax).trim();
+      }
+      if (search.filter.arriveTimeMax && parseClockToMinutes(search.filter.arriveTimeMax) !== null) {
+        f.arriveTimeMax = String(search.filter.arriveTimeMax).trim();
+      }
+      if (Array.isArray(search.filter.seatCategory) && search.filter.seatCategory.length > 0) {
+        const seats = search.filter.seatCategory.map((s) => String(s).trim()).filter(Boolean);
+        if (seats.length) f.seatCategory = seats;
+      }
+      if (search.filter.checkRoundTrip) f.checkRoundTrip = true;
+      if (Object.keys(f).length > 0) {
+        item.filter = f;
+      }
     }
     return item;
   });
@@ -198,6 +304,8 @@ export class TicketMonitor {
             (train.checkRoundTrip ? "[✓]" : "[×]") +
             "查询全程票\n";
         }
+      } else if (search.filter) {
+        summary += `- ${describeRouteFilter(search.filter)}\n`;
       } else {
         summary += "- 全部车次\n";
       }
@@ -581,7 +689,15 @@ export class TicketMonitor {
       const openDate = targetDay.clone().subtract(14, "days").format("YYYY-MM-DD");
       const waitText = `未到预售期（将于 ${openDate} 进入15天预售）`;
       log.info(`跳过 ${formatDisplayDate(search.date)} ${search.from}→${search.to}：${waitText}`);
-      const list = search.trains && search.trains.length ? search.trains : [{ code: "全部车次" }];
+      const list =
+        search.trains && search.trains.length
+          ? search.trains
+          : [
+              {
+                code: search.filter ? describeRouteFilter(search.filter) : "全部车次",
+                seatCategory: search.filter?.seatCategory,
+              },
+            ];
       for (const train of list) {
         roundSnapshot.push({
           date: search.date,
@@ -614,14 +730,19 @@ export class TicketMonitor {
     }
 
     const data = await this.cr.checkTickets(search.date, fromCode, toCode);
+    let matchedCount = 0;
     for (const row of data.data.result) {
       const trainInfo = this.cr.parseTrainInfo(row);
       if (!search.trains || !search.trains.length) {
+        if (search.filter && !matchesRouteFilter(trainInfo, search.filter)) {
+          continue;
+        }
+        matchedCount += 1;
         await this.evaluateTrain(
           search,
           trainInfo,
-          undefined,
-          false,
+          search.filter?.seatCategory,
+          search.filter?.checkRoundTrip ?? false,
           roundAlerts,
           roundSnapshot
         );
@@ -636,6 +757,7 @@ export class TicketMonitor {
             (train.from === undefined || train.from === fromStationName) &&
             (train.to === undefined || train.to === toStationName)
           ) {
+            matchedCount += 1;
             await this.evaluateTrain(
               search,
               trainInfo,
@@ -647,6 +769,9 @@ export class TicketMonitor {
           }
         }
       }
+    }
+    if (matchedCount === 0) {
+      log.info(`- 当前无匹配条件的车次`);
     }
   }
 

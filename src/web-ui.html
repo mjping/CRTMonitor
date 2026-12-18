@@ -803,7 +803,31 @@ function renderWatchList() {
               </tbody>
             </table>
           </div>
-        ` : `<div class="hint">未指定具体车次：将监控该路线当天<strong>全部车次</strong>（建议点上方「查 12306 实时车次」精准勾选）</div>`}
+        ` : `
+          <div style="background:#f8fafc;border:1px solid var(--border);border-radius:8px;padding:10px 12px;">
+            <div style="font-weight:600;margin-bottom:8px;">🎯 自动条件筛选（未指定固定车次时生效，自动兜住新加开临客）</div>
+            <div class="row-form">
+              <label class="seat-chip ${route.filter?.excludeHighSpeed ? "selected" : ""}">
+                <input type="checkbox" ${route.filter?.excludeHighSpeed ? "checked" : ""} onchange="updateRouteFilter(${rIdx}, 'excludeHighSpeed', this.checked)" /> 排除高铁 (G/T/C)
+              </label>
+              <label class="hint">最早发车:</label>
+              <input type="time" value="${esc(route.filter?.startTimeMin || "")}" onchange="updateRouteFilter(${rIdx}, 'startTimeMin', this.value)" />
+              <label class="hint">最晚发车:</label>
+              <input type="time" value="${esc(route.filter?.startTimeMax || "")}" onchange="updateRouteFilter(${rIdx}, 'startTimeMax', this.value)" />
+              <label class="hint">当日最晚到达:</label>
+              <input type="time" value="${esc(route.filter?.arriveTimeMax || "")}" onchange="updateRouteFilter(${rIdx}, 'arriveTimeMax', this.value)" />
+            </div>
+            <div class="row-form" style="margin-bottom:0;">
+              <span class="hint">目标席别（不选=全部）：</span>
+              <div class="seat-checks">
+                ${SEAT_OPTIONS.map(s => {
+                  const active = Array.isArray(route.filter?.seatCategory) && route.filter.seatCategory.includes(s);
+                  return `<span class="seat-chip ${active ? "selected" : ""}" onclick="toggleRouteFilterSeat(${rIdx}, '${s}')">${s}</span>`;
+                }).join("")}
+              </div>
+            </div>
+          </div>
+        `}
 
         ${pickerHtml}
       </div>
@@ -897,6 +921,30 @@ function renderSettings() {
 
 window.updateRouteField = (rIdx, key, val) => {
   draftConfig.watch[rIdx][key] = val.trim();
+};
+window.updateRouteFilter = (rIdx, key, val) => {
+  if (!draftConfig.watch[rIdx].filter) draftConfig.watch[rIdx].filter = {};
+  if (val === "" || val === false) {
+    delete draftConfig.watch[rIdx].filter[key];
+  } else {
+    draftConfig.watch[rIdx].filter[key] = val;
+  }
+  if (Object.keys(draftConfig.watch[rIdx].filter).length === 0) {
+    delete draftConfig.watch[rIdx].filter;
+  }
+  renderWatchList();
+};
+window.toggleRouteFilterSeat = (rIdx, seat) => {
+  if (!draftConfig.watch[rIdx].filter) draftConfig.watch[rIdx].filter = {};
+  const cur = new Set(Array.isArray(draftConfig.watch[rIdx].filter.seatCategory) ? draftConfig.watch[rIdx].filter.seatCategory : []);
+  if (cur.has(seat)) cur.delete(seat);
+  else cur.add(seat);
+  if (cur.size) draftConfig.watch[rIdx].filter.seatCategory = [...cur];
+  else delete draftConfig.watch[rIdx].filter.seatCategory;
+  if (Object.keys(draftConfig.watch[rIdx].filter).length === 0) {
+    delete draftConfig.watch[rIdx].filter;
+  }
+  renderWatchList();
 };
 window.removeRoute = (rIdx) => {
   if (draftConfig.watch.length <= 1) {

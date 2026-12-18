@@ -8,7 +8,7 @@ watch:
     to: "北京" # 终点站（包含同城站）
     date: "20261231" # 日期（YYYYMMDD 格式）
 
-    # 车次列表（可选）- 不填时默认为全部车次
+    # 方式一：指定车次列表（可选）
     trains:
       - code: "G2" # 车次号
         from: "上海" # 指定起点站（可选）
@@ -16,6 +16,15 @@ watch:
         seatCategory: # 限定席别（可选，详见 README.md）
           - "二等座"
         checkRoundTrip: false # 查询全程车票情况（可选）
+
+    # 方式二：不填 trains 时，可用 filter 自动筛选当天符合条件的全部车次（可自动兜住新加开临客）
+    # filter:
+    #   excludeHighSpeed: true  # 排除高铁 (G/T/C)
+    #   startTimeMin: "09:00"   # 最早发车时间
+    #   startTimeMax: "18:00"   # 最晚发车时间（可选）
+    #   arriveTimeMax: "22:00"  # 当日最晚到达时间（自动排除次日到达车次）
+    #   seatCategory:
+    #     - "硬卧"
 
 # 推送配置 - 支持多种推送方式
 notifications:

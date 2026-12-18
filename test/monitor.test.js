@@ -490,3 +490,63 @@ test("presale waiting and unreleased '*' tickets do not trigger false alerts or 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("route-level dynamic filter matches qualifying regular and holiday trains while excluding high-speed, early, suspended, and next-day trains", async () => {
+  const sent = [];
+  const rounds = [
+    [
+      // High-speed -> excluded
+      buildMockRow({ code: "G1164", fromCode: "ZZQ", toCode: "SZQ", startTime: "10:00", arriveTime: "13:05", lishi: "03:05", yw: "有" }),
+      // Too early (< 09:00) -> excluded
+      buildMockRow({ code: "V535", fromCode: "ZZQ", toCode: "BJQ", startTime: "08:45", arriveTime: "18:01", lishi: "09:16", yw: "有" }),
+      // Suspended (24:00) -> excluded
+      buildMockRow({ code: "V485", fromCode: "ZZQ", toCode: "SZQ", startTime: "24:00", arriveTime: "24:00", lishi: "99:59", yw: "有" }),
+      // Regular qualifying train -> MATCH
+      buildMockRow({ code: "V1347", fromCode: "ZZQ", toCode: "SZQ", startTime: "10:28", arriveTime: "20:06", lishi: "09:38", yw: "有" }),
+      // Newly added holiday train -> MATCH
+      buildMockRow({ code: "K4199", fromCode: "ZZQ", toCode: "BJQ", startTime: "11:15", arriveTime: "21:40", lishi: "10:25", yw: "8" }),
+      // Next-day arrival (21:51 -> 06:33 next day) -> excluded despite 06:33 < 22:00!
+      buildMockRow({ code: "V3209", fromCode: "ZZQ", toCode: "BJQ", startTime: "21:51", arriveTime: "06:33", lishi: "08:42", yw: "有" }),
+    ],
+  ];
+
+  const { dir, cfgPath } = writeTempConfig({
+    watch: [
+      {
+        from: "株洲",
+        to: "深圳",
+        date: "20261231",
+        filter: {
+          excludeHighSpeed: true,
+          startTimeMin: "09:00",
+          arriveTimeMax: "22:00",
+          seatCategory: ["硬卧"],
+        },
+      },
+    ],
+    notifications: [{ type: "Lark", webhook: "https://open.feishu.cn/open-apis/bot/v2/hook/test" }],
+    interval: 2,
+    delay: 0,
+    notifyOnStart: false,
+  });
+
+  try {
+    const monitor = new TicketMonitor({
+      configPath: cfgPath,
+      cr: createFakeCR(rounds),
+      notificationRegistry: createMemoryNotificationRegistry(sent),
+    });
+    monitor.loadConfig({ notify: false });
+    await monitor.update();
+
+    assert.equal(sent.length, 1);
+    assert.match(sent[0], /发现 2 趟车次有余票变动/);
+    assert.match(sent[0], /V1347/);
+    assert.match(sent[0], /K4199/);
+    assert.doesNotMatch(sent[0], /G1164|V535|V485|V3209/);
+    assert.equal(monitor.latestSnapshot.length, 2);
+    monitor.stop();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
