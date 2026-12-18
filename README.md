@@ -8,22 +8,80 @@
 
 ## ✨ 增强特性
 
+- **飞书 AI 配置助手**（`feishu.enabled: true`）：基于飞书自建应用 **WebSocket 长连接**（无需公网 IP/域名）+ OpenAI 兼容大模型（默认阿里云百炼 **`qwen3.8-flash`**，也兼容 DeepSeek / 豆包 / Kimi / OpenAI / Ollama 等），直接在飞书私聊或群 `@机器人` 发送自然语言指令：
+  - 增删改监控任务（指定车次 `trains` 或动态筛选 `filter`，自动解析「明天/下周五」等相对日期，写入前强校验 12306 站名与席别）；
+  - 校验通过后自动备份、原子写入 `config.yml` 并热重载生效，支持回复「撤销」一键回滚；
+  - 实时查询 12306 车次余票、查看当前监控状态与查票快照、暂停/恢复监控、立即查票、调整刷新频率；
+  - 飞书自建应用可直接复用为 `LarkApp` 余票推送通道（对话说「把余票推送发到这里」自动绑定），同时 100% 兼容原有 `Lark` 自定义群 Webhook。
 - **仅状态变化推送** (`notifyOnChangeOnly: true`)：只在「无票 → 有票」或余票数量变动时提醒一次，避免同状态反复刷屏；余票售罄后自动重置，下次重新放票再次提醒。
 - **多车次合并推送** (`mergeNotifications: true`)：同一轮查询发现多趟车有票时合并为一条清晰通知，附带日期、发到时间和变动明细。
 - **连续报错防刷屏** (`errorAlertThreshold: 3`)：偶发网络波动静默记录，连续失败达到阈值才告警一次，恢复后自动重置。
-- **安全热重载**：修复原版监听 `config.json` 的笔误，正确监听 `config.yml`，校验失败时保留旧配置继续运行。
-- **内置轻量 Web 管理面板** (`web.enabled: true`)：零额外依赖、同进程运行，支持密码登录、12306 实时查车筛选勾选、飞书推送测试、启停控制和运行日志查看。
+- **安全热重载**：正确监听 `config.yml`，校验失败时保留旧配置继续运行。
 
 ```bash
-# 直接监控（按 config.yml 中 web.enabled 决定是否开启面板）
+# 直接启动监控（自动按 config.yml 中的 feishu.enabled 启动飞书 AI 机器人）
 npm run monitor
-
-# 强制启用 Web 管理面板
-npm run web
 
 # 运行自动化测试
 npm test
 ```
+
+## 🤖 飞书 AI 助手接入指南（推荐）
+
+### 1. 创建飞书自建应用（无需公网 IP）
+
+1. 打开 [飞书开放平台](https://open.feishu.cn/app) → 创建「企业自建应用」。
+2. 在「应用能力」中添加 **机器人**。
+3. 在「凭证与基础信息」中复制 **App ID** 和 **App Secret**。
+4. 在「权限管理」中开通以下 4 项应用身份权限：
+   - `im:message`（获取与发送单聊、群组消息）
+   - `im:message.p2p_msg:readonly`（读取用户发给机器人的单聊消息）
+   - `im:message.group_at_msg:readonly`（接收群聊中 `@机器人` 消息事件）
+   - `im:message:send_as_bot`（以应用身份发消息）
+5. 在本地 `config.yml` 中填好 `feishu.appId`、`feishu.appSecret` 与 `ai.apiKey`（或通过环境变量注入），运行 `npm run monitor` 让长连接上线。
+6. 回到飞书开发者后台 →「事件与回调」→ 事件配置 → 选择 **使用长连接接收事件** 并保存，再添加事件 **`接收消息 v2.0` (`im.message.receive_v1`)**。
+7. 在「版本管理与发布」中创建版本并发布（企业内自建应用通常自动审批生效）。
+
+### 2. 配置 AI 大模型（默认 `qwen3.8-flash`）
+
+在 `config.yml` 中配置（敏感密钥也可留空，改用环境变量 `FEISHU_APP_ID`、`FEISHU_APP_SECRET`、`AI_API_KEY` / `DASHSCOPE_API_KEY` 注入）：
+
+```yaml
+feishu:
+  enabled: true
+  appId: "cli_xxxxxxxxxx"
+  appSecret: "xxxxxxxxxx"
+  domain: "feishu"            # 国际版 Lark 改为 "lark"
+  requireMentionInGroup: true # 群聊需 @机器人 才触发
+  allowedUsers: []            # 可选：发 /whoami 获取 open_id 填入以限制操作权限
+  allowedChats: []            # 可选：限制允许操作的 chat_id
+
+ai:
+  baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+  apiKey: ""                  # 填百炼 API Key，或通过环境变量 AI_API_KEY / DASHSCOPE_API_KEY 注入
+  model: "qwen3.8-flash"
+  enableThinking: false       # 关闭深度思考以获得更低延迟和成本
+```
+
+常见 OpenAI 兼容模型 `baseUrl` 速查：
+
+| 服务商 | `baseUrl` | 示例 `model` |
+|---|---|---|
+| 阿里云百炼（通义千问，默认） | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen3.8-flash` / `qwen3.7-plus` |
+| DeepSeek | `https://api.deepseek.com/v1` | `deepseek-chat` |
+| 火山方舟（豆包） | `https://ark.cn-beijing.volces.com/api/v3` | 你的接入点 / 模型名 |
+| Moonshot (Kimi) | `https://api.moonshot.cn/v1` | `moonshot-v1-8k` |
+| OpenAI | `https://api.openai.com/v1` | `gpt-4.1-mini` |
+| 本地 Ollama | `http://localhost:11434/v1` | `qwen3:8b` |
+
+### 3. 飞书常用对话示例
+
+- **绑定余票推送**：`把余票推送发到这里`（自动将当前私聊或群聊绑定到 `notifications` 中的 `LarkApp`）
+- **自然语言新增动态监控**：`帮我监控明天深圳到株洲，9点后发车、22点前到的非高铁硬卧，每2分钟查一次`
+- **新增指定车次**：`把 12月31日 上海到北京的 G2 二等座加到监控里`
+- **先查再定**：`帮我查一下后天深圳到株洲有哪些非高铁硬卧` → `把 K4199 和 Z229 的硬卧加上监控`
+- **查看与控制**：`现在在监控哪些车次？` / `暂停监控` / `立即查一次` / `把 G2 删掉`
+- **快捷指令**（零延迟不耗 Token）：`撤销`（回滚上一版配置）、`/whoami`（查自己的 `open_id` 与 `chat_id`）、`/reset`（清空对话上下文）、`/help`
 
 ## 🆕 交互式配置功能
 

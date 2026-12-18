@@ -1,6 +1,7 @@
 import { log, time, asset } from "./utils.js";
 import nodemailer from "nodemailer";
 import crypto from "crypto";
+import * as lark from "@larksuiteoapi/node-sdk";
 
 class NotificationBase {
   static info = {
@@ -78,6 +79,74 @@ class LarkNotification extends NotificationBase {
     const result = await response.json();
     if (result.code !== 0) {
       throw new Error(`飞书推送 发送失败：${result.msg || "未知错误"}`);
+    }
+  }
+}
+
+const ALLOWED_LARK_RECEIVE_ID_TYPES = new Set([
+  "chat_id",
+  "open_id",
+  "user_id",
+  "union_id",
+  "email",
+]);
+
+class LarkAppNotification extends NotificationBase {
+  constructor(config) {
+    const receiveId = String(config.receiveId || "").trim();
+    const receiveIdType = ALLOWED_LARK_RECEIVE_ID_TYPES.has(config.receiveIdType)
+      ? config.receiveIdType
+      : "chat_id";
+    const shortId = receiveId
+      ? receiveId.length > 14
+        ? `${receiveId.slice(0, 12)}...`
+        : receiveId
+      : "未绑定会话";
+
+    super(config, {
+      name: "飞书应用推送",
+      description: `${receiveIdType}:${shortId}`,
+    });
+
+    this.receiveId = receiveId;
+    this.receiveIdType = receiveIdType;
+
+    if (!receiveId) {
+      throw new Error(`${this.info.name} 配置不完整：缺少 receiveId`);
+    }
+
+    if (config.client) {
+      this.client = config.client;
+    } else {
+      if (!config.appId || !config.appSecret) {
+        throw new Error(
+          `${this.info.name} 配置不完整：缺少 appId 或 appSecret（可在 notifications 或顶层 feishu 中配置）`
+        );
+      }
+      this.client = new lark.Client({
+        appId: config.appId,
+        appSecret: config.appSecret,
+        domain: config.domain === "lark" ? lark.Domain.Lark : lark.Domain.Feishu,
+        loggerLevel: lark.LoggerLevel.warn,
+      });
+    }
+  }
+
+  async send(msg) {
+    const text = typeof msg === "string" ? msg : JSON.stringify(msg, null, 2);
+    const res = await this.client.im.v1.message.create({
+      params: {
+        receive_id_type: this.receiveIdType,
+      },
+      data: {
+        receive_id: this.receiveId,
+        msg_type: "text",
+        content: JSON.stringify({ text }),
+      },
+    });
+
+    if (res && res.code !== undefined && res.code !== 0) {
+      throw new Error(`飞书应用推送 发送失败：${res.msg || `code=${res.code}`}`);
     }
   }
 }
@@ -354,6 +423,7 @@ class SMTPNotification extends NotificationBase {
 
 export const Notifications = {
   Lark: LarkNotification,
+  LarkApp: LarkAppNotification,
   Telegram: TelegramNotification,
   WechatWork: WechatWorkNotification,
   Bark: BarkNotification,

@@ -26,12 +26,17 @@ watch:
     #   seatCategory:
     #     - "硬卧"
 
-# 推送配置 - 支持多种推送方式
+# 推送配置 - 支持多种推送方式（推荐直接复用飞书自建应用，也继续兼容原 Lark Webhook）
 notifications:
-  - # 飞书推送
-    type: "Lark"
-    webhook: "https://open.feishu.cn/open-apis/bot/v2/hook/xxxxxxxxxx" # 飞书机器人 Webhook URL
-    # secret: "xxxxxxxxxx" # 签名密钥（可选，启用签名校验时填写）
+  - # 飞书自建应用推送（复用下方 feishu.appId / appSecret，无需单独建群 Webhook）
+    type: "LarkApp"
+    receiveIdType: "chat_id" # chat_id（私聊或群聊会话ID）| open_id（用户ID）
+    receiveId: ""            # 可留空；启动后在飞书中对机器人发「把余票推送发到这里」自动绑定
+
+  # 仍完全兼容原有飞书自定义群机器人 Webhook：
+  # - type: "Lark"
+  #   webhook: "https://open.feishu.cn/open-apis/bot/v2/hook/xxxxxxxxxx"
+  #   secret: "xxxxxxxxxx" # 签名密钥（可选，启用签名校验时填写）
 
 # 刷新间隔（分钟，可选，默认 15 分钟）
 interval: 2
@@ -51,9 +56,23 @@ errorAlertThreshold: 3
 # 启动 / 热重载配置时是否推送当前配置确认消息（默认 true）
 notifyOnStart: true
 
-# 轻量 Web 管理面板配置（可选，默认关闭）
-web:
-  enabled: false
-  host: "127.0.0.1"
-  port: 18306
-  password: "" # 绑定 0.0.0.0 时强烈建议设置强密码
+# 飞书自建应用机器人配置（WebSocket 长连接模式，无需公网 IP/域名）
+feishu:
+  enabled: true
+  appId: ""                   # 也可通过环境变量 FEISHU_APP_ID 注入
+  appSecret: ""               # 也可通过环境变量 FEISHU_APP_SECRET 注入
+  domain: "feishu"            # feishu（国内飞书，默认）或 lark（国际版 Lark）
+  requireMentionInGroup: true # 群聊中需 @机器人 才响应（私聊始终直接响应）
+  allowedUsers: []            # 可选：允许操作的用户 open_id 白名单（留空不限制；发 /whoami 获取）
+  allowedChats: []            # 可选：允许操作的会话 chat_id 白名单（留空不限制）
+
+# AI 助手配置（默认阿里云百炼 qwen3.8-flash，同时通用兼容 DeepSeek / 豆包 / Kimi / OpenAI / Ollama 等）
+ai:
+  baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1" # 也可通过环境变量 AI_BASE_URL 注入（国际版可用 dashscope-intl.aliyuncs.com）
+  apiKey: ""                                                   # 也可通过环境变量 AI_API_KEY 或 DASHSCOPE_API_KEY 注入
+  model: "qwen3.8-flash"                                       # 也可通过环境变量 AI_MODEL 注入
+  enableThinking: false                                        # Qwen3.8 系列默认开启深度思考；设为 false 响应更快、成本更低
+  temperature: 0.1
+  timeoutMs: 30000
+  maxHistoryTurns: 8                                           # 每个会话保留的上下文轮数
+  maxToolRounds: 6                                             # 单次对话最大工具调用轮数

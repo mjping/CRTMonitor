@@ -1,10 +1,22 @@
 import fs from "node:fs";
 import { TicketMonitor } from "./monitor.js";
-import { WebPanelServer } from "./web.js";
+import { AIAssistant } from "./ai-agent.js";
+import { FeishuBotServer } from "./feishu-bot.js";
 import { time, log } from "./utils.js";
 
-const monitor = new TicketMonitor({ configPath: "config.yml" });
-let webServer = null;
+let feishuBot = null;
+const monitor = new TicketMonitor({
+  configPath: "config.yml",
+  sharedLarkClientProvider: () => feishuBot?.getClient() || null,
+});
+const assistant = new AIAssistant(monitor);
+feishuBot = new FeishuBotServer(monitor, assistant);
+monitor.onConfigReloaded = () => {
+  feishuBot.reconfigure().catch((err) => {
+    log.error("热重载飞书机器人配置失败：", err.message || err);
+  });
+};
+
 let isShuttingDown = false;
 
 async function shutdown(reason, isError = false) {
@@ -27,13 +39,12 @@ async function shutdown(reason, isError = false) {
   }
 
   monitor.stop();
-  if (webServer) {
+  if (feishuBot) {
     try {
-      await webServer.stop();
+      await feishuBot.stop();
     } catch {
       // ignore close errors
     }
-    webServer = null;
   }
   process.exit(isError ? 1 : 0);
 }
@@ -44,18 +55,15 @@ process.on("unhandledRejection", (err) => shutdown(err, true));
 process.on("SIGINT", () => shutdown("SIGINT", false));
 process.on("SIGTERM", () => shutdown("SIGTERM", false));
 
-async function startWebPanelIfEnabled(forceWeb = false) {
-  const webCfg = monitor.config?.web || {};
-  if (!forceWeb && !webCfg.enabled) return;
-
-  webServer = new WebPanelServer(monitor, {
-    host: webCfg.host || "127.0.0.1",
-    port: webCfg.port || 18306,
-  });
-  await webServer.start();
+async function startFeishuBotIfEnabled() {
+  try {
+    await feishuBot.start();
+  } catch (err) {
+    log.error("启动飞书长连接 AI 机器人失败（余票监控将继续运行）：", err.message || err);
+  }
 }
 
-async function startMonitoringMode({ forceWeb = false } = {}) {
+async function startMonitoringMode() {
   try {
     monitor.loadConfig({ notify: true, isReload: false });
   } catch (err) {
@@ -63,7 +71,7 @@ async function startMonitoringMode({ forceWeb = false } = {}) {
     process.exit(1);
   }
   monitor.watchConfigFile();
-  await startWebPanelIfEnabled(forceWeb);
+  await startFeishuBotIfEnabled();
   monitor.startMonitoring({ initialDelayMs: 5000 });
 }
 
@@ -82,11 +90,10 @@ async function main() {
   log.line();
 
   const args = process.argv.slice(2);
-  const forceWeb = args.includes("--web") || args.includes("-w");
 
-  if (args.includes("--monitor") || args.includes("-m") || forceWeb) {
+  if (args.includes("--monitor") || args.includes("-m")) {
     log.info("直接启动监控模式");
-    await startMonitoringMode({ forceWeb });
+    await startMonitoringMode();
     return;
   }
 

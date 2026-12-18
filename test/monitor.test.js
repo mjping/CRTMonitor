@@ -4,8 +4,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import yaml from "js-yaml";
-import { TicketMonitor, formatMergedAlerts } from "../src/monitor.js";
-import { WebPanelServer } from "../src/web.js";
+import {
+  TicketMonitor,
+  formatMergedAlerts,
+  resolveRuntimeAiConfig,
+  validateAndNormalizeConfig,
+} from "../src/monitor.js";
+import { Notifications } from "../src/notifications.js";
 
 function buildMockRow({
   code,
@@ -307,92 +312,94 @@ test("invalid hot-reload keeps previous valid config active", () => {
   }
 });
 
-test("WebPanelServer auth, config save preserving password, check-now, and train search", async () => {
-  const sent = [];
-  const rounds = [
-    [buildMockRow({ code: "V1348", fromCode: "SZQ", yw: "有" })],
-  ];
+test("config normalization strips legacy web block, defaults to qwen3.8-flash, allows empty watch under Feishu, supports rollback, and LarkApp reuses app credentials", async () => {
+  // Legacy web field ignored; empty watch allowed when feishu.enabled = true
+  const normalized = validateAndNormalizeConfig({
+    watch: [],
+    feishu: { enabled: true, appId: "cli_abc", appSecret: "sec_xyz" },
+    web: { enabled: true, port: 18306, password: "old" },
+  });
+  assert.equal("web" in normalized, false);
+  assert.deepEqual(normalized.watch, []);
+  assert.equal(normalized.ai.model, "qwen3.8-flash");
+  assert.equal(normalized.ai.baseUrl, "https://dashscope.aliyuncs.com/compatible-mode/v1");
+
+  // Empty watch rejected when feishu.enabled = false
+  assert.throws(
+    () => validateAndNormalizeConfig({ watch: [], feishu: { enabled: false } }),
+    /未配置搜索条件/
+  );
+
+  // Env fallback works at runtime without writing secrets to disk
+  const rtAi = resolveRuntimeAiConfig(normalized, {
+    DASHSCOPE_API_KEY: "sk-env-only-secret",
+  });
+  assert.equal(rtAi.apiKey, "sk-env-only-secret");
+
   const { dir, cfgPath } = writeTempConfig({
     watch: [{ from: "深圳", to: "株洲", date: "20261231", trains: [{ code: "V1348", seatCategory: ["硬卧"] }] }],
-    notifications: [{ type: "Lark", webhook: "https://open.feishu.cn/open-apis/bot/v2/hook/test" }],
+    notifications: [
+      { type: "LarkApp", receiveIdType: "chat_id", receiveId: "oc_target_chat" },
+    ],
     interval: 2,
     delay: 0,
     notifyOnStart: false,
-    web: {
-      enabled: true,
-      host: "127.0.0.1",
-      port: 0,
-      password: "secret-test-password",
-    },
+    feishu: { enabled: true, appId: "cli_app", appSecret: "sec_app" },
+    ai: { apiKey: "", model: "qwen3.8-flash" },
   });
 
-  const monitor = new TicketMonitor({
-    configPath: cfgPath,
-    cr: createFakeCR(rounds),
-    notificationRegistry: createMemoryNotificationRegistry(sent),
-  });
-  monitor.loadConfig({ notify: false });
-  const web = new WebPanelServer(monitor, { host: "127.0.0.1", port: 0 });
-  const addr = await web.start();
-  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  const sentAppPayloads = [];
+  const fakeLarkClient = {
+    im: {
+      v1: {
+        message: {
+          async create(req) {
+            sentAppPayloads.push(req);
+            return { code: 0 };
+          },
+        },
+      },
+    },
+  };
 
   try {
-    // Unauthenticated API blocked
-    const unauth = await fetch(`${baseUrl}/api/status`);
-    assert.equal(unauth.status, 401);
-
-    // Wrong password rejected
-    const badLogin = await fetch(`${baseUrl}/api/login`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ password: "wrong" }),
+    const monitor = new TicketMonitor({
+      configPath: cfgPath,
+      cr: createFakeCR([[buildMockRow({ code: "V1348", fromCode: "SZQ", yw: "有" })]]),
+      notificationRegistry: Notifications,
+      sharedLarkClientProvider: () => fakeLarkClient,
     });
-    assert.equal(badLogin.status, 401);
+    monitor.loadConfig({ notify: false });
+    assert.equal(monitor.notifications.length, 1);
+    assert.equal(monitor.notifications[0].info.name, "飞书应用推送");
 
-    // Correct login returns HttpOnly cookie
-    const goodLogin = await fetch(`${baseUrl}/api/login`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ password: "secret-test-password" }),
+    await monitor.update();
+    assert.equal(sentAppPayloads.length, 1);
+    assert.equal(sentAppPayloads[0].params.receive_id_type, "chat_id");
+    assert.equal(sentAppPayloads[0].data.receive_id, "oc_target_chat");
+    assert.match(JSON.parse(sentAppPayloads[0].data.content).text, /V1348/);
+
+    // Save updated config creates .bak and does not leak env vars onto disk
+    monitor.saveConfig({ ...monitor.config, interval: 7 }, { notify: false });
+    assert.equal(monitor.config.interval, 7);
+    assert.equal(fs.existsSync(`${cfgPath}.bak`), true);
+    const savedDiskText = fs.readFileSync(cfgPath, "utf8");
+    assert.doesNotMatch(savedDiskText, /sk-env-only-secret/);
+
+    // Fresh monitor instance can still undo from .bak after process restart
+    monitor.stop();
+    const restartedMonitor = new TicketMonitor({
+      configPath: cfgPath,
+      cr: createFakeCR([[]]),
+      notificationRegistry: Notifications,
+      sharedLarkClientProvider: () => fakeLarkClient,
     });
-    assert.equal(goodLogin.status, 200);
-    const cookie = goodLogin.headers.get("set-cookie").split(";")[0];
-    assert.ok(cookie.startsWith("crtm_session="));
+    restartedMonitor.loadConfig({ notify: false });
+    assert.equal(restartedMonitor.config.interval, 7);
 
-    // Config masks password
-    const cfgRes = await fetch(`${baseUrl}/api/config`, { headers: { Cookie: cookie } }).then((r) => r.json());
-    assert.equal(cfgRes.ok, true);
-    assert.equal(cfgRes.data.web.password, "");
-    assert.equal(cfgRes.data.web.hasPassword, true);
-
-    // Save config with empty password preserves existing password
-    cfgRes.data.interval = 5;
-    const saveRes = await fetch(`${baseUrl}/api/config`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json", Cookie: cookie },
-      body: JSON.stringify(cfgRes.data),
-    }).then((r) => r.json());
-    assert.equal(saveRes.ok, true);
-    assert.equal(monitor.config.interval, 5);
-    assert.equal(monitor.config.web.password, "secret-test-password");
-
-    // Check now runs poll and updates snapshot
-    const checkRes = await fetch(`${baseUrl}/api/check-now`, {
-      method: "POST",
-      headers: { Cookie: cookie },
-    }).then((r) => r.json());
-    assert.equal(checkRes.ok, true);
-    assert.equal(checkRes.data.snapshot.length, 1);
-    assert.equal(checkRes.data.snapshot[0].code, "V1348");
-    assert.equal(checkRes.data.snapshot[0].remain, true);
-    assert.equal(sent.length, 1);
-
-    // Live train query API works
-    const trainsRes = await fetch(`${baseUrl}/api/trains?date=20261231&from=%E6%B7%B1%E5%9C%B3&to=%E6%A0%AA%E6%B4%B2`, {
-      headers: { Cookie: cookie },
-    }).then((r) => r.json());
-    assert.equal(trainsRes.ok, true);
-    assert.equal(trainsRes.data[0].code, "V1348");
+    const undoRes = restartedMonitor.undoLastConfig({ notify: false });
+    assert.equal(undoRes.source, "backup_file");
+    assert.equal(restartedMonitor.config.interval, 2);
 
     // Format helper sanity check
     const mergedText = formatMergedAlerts([
@@ -409,9 +416,9 @@ test("WebPanelServer auth, config save preserving password, check-now, and train
       },
     ]);
     assert.match(mergedText, /2026-12-31 深圳→株洲/);
+
+    restartedMonitor.stop();
   } finally {
-    await web.stop();
-    monitor.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

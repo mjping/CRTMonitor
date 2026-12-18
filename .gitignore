@@ -3,4 +3,6 @@ node_modules/
 dist/
 
 config.yml
+config.yml.bak
+config.yml.tmp
 log.log

@@ -105,16 +105,137 @@ export function buildTrainStateKey(date, code, fromName, toName, seatCategory) {
   return `${date}|${code}|${fromName}|${toName}|${seats}`;
 }
 
+export const VALID_SEAT_CATEGORIES = [
+  "商务座",
+  "特等座",
+  "优选一等座",
+  "一等座",
+  "二等座",
+  "高级软卧",
+  "软卧",
+  "硬卧",
+  "软座",
+  "硬座",
+  "无座",
+  "其他",
+  "YB",
+  "SRRB",
+];
+
+function normalizeStringList(arr) {
+  if (!Array.isArray(arr)) return [];
+  return [...new Set(arr.map((s) => String(s || "").trim()).filter(Boolean))];
+}
+
+export function resolveRuntimeFeishuConfig(config, env = process.env) {
+  const f = config?.feishu && typeof config.feishu === "object" ? config.feishu : {};
+  const domainRaw = String(f.domain || env.FEISHU_DOMAIN || "feishu")
+    .trim()
+    .toLowerCase();
+  return {
+    enabled: Boolean(f.enabled),
+    appId: String(f.appId || env.FEISHU_APP_ID || "").trim(),
+    appSecret: String(f.appSecret || env.FEISHU_APP_SECRET || "").trim(),
+    domain: domainRaw === "lark" ? "lark" : "feishu",
+    requireMentionInGroup: f.requireMentionInGroup === undefined ? true : Boolean(f.requireMentionInGroup),
+    allowedUsers: normalizeStringList(f.allowedUsers),
+    allowedChats: normalizeStringList(f.allowedChats),
+  };
+}
+
+export const DEFAULT_AI_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1";
+export const DEFAULT_AI_MODEL = "qwen3.8-flash";
+
+export function resolveRuntimeAiConfig(config, env = process.env) {
+  const a = config?.ai && typeof config.ai === "object" ? config.ai : {};
+  const baseUrl = String(a.baseUrl || env.AI_BASE_URL || DEFAULT_AI_BASE_URL)
+    .trim()
+    .replace(/\/+$/, "");
+  const apiKey = String(a.apiKey || env.AI_API_KEY || env.DASHSCOPE_API_KEY || "").trim();
+  const model = String(a.model || env.AI_MODEL || DEFAULT_AI_MODEL).trim() || DEFAULT_AI_MODEL;
+  const temp = Number(a.temperature);
+  const timeoutMs = Number(a.timeoutMs);
+  const maxHistoryTurns = Number(a.maxHistoryTurns);
+  const maxToolRounds = Number(a.maxToolRounds);
+  const enableThinking =
+    a.enableThinking === undefined ? undefined : Boolean(a.enableThinking);
+
+  return {
+    baseUrl,
+    apiKey,
+    model,
+    enableThinking,
+    temperature: Number.isFinite(temp) && temp >= 0 && temp <= 2 ? temp : 0.1,
+    timeoutMs: Number.isFinite(timeoutMs) && timeoutMs >= 3000 ? Math.floor(timeoutMs) : 30000,
+    maxHistoryTurns:
+      Number.isFinite(maxHistoryTurns) && maxHistoryTurns >= 0
+        ? Math.min(30, Math.floor(maxHistoryTurns))
+        : 8,
+    maxToolRounds:
+      Number.isFinite(maxToolRounds) && maxToolRounds >= 1
+        ? Math.min(12, Math.floor(maxToolRounds))
+        : 6,
+  };
+}
+
 export function validateAndNormalizeConfig(rawConfig) {
   if (!rawConfig || typeof rawConfig !== "object") {
     throw new Error("配置内容无效");
   }
 
-  if (!Array.isArray(rawConfig.watch) || rawConfig.watch.length === 0) {
+  const feishuRaw =
+    rawConfig.feishu && typeof rawConfig.feishu === "object" ? rawConfig.feishu : {};
+  const feishuDomain =
+    String(feishuRaw.domain || "feishu").trim().toLowerCase() === "lark"
+      ? "lark"
+      : "feishu";
+  const feishu = {
+    enabled: Boolean(feishuRaw.enabled),
+    appId: feishuRaw.appId !== undefined ? String(feishuRaw.appId).trim() : "",
+    appSecret:
+      feishuRaw.appSecret !== undefined ? String(feishuRaw.appSecret).trim() : "",
+    domain: feishuDomain,
+    requireMentionInGroup:
+      feishuRaw.requireMentionInGroup === undefined
+        ? true
+        : Boolean(feishuRaw.requireMentionInGroup),
+    allowedUsers: normalizeStringList(feishuRaw.allowedUsers),
+    allowedChats: normalizeStringList(feishuRaw.allowedChats),
+  };
+
+  const aiRaw = rawConfig.ai && typeof rawConfig.ai === "object" ? rawConfig.ai : {};
+  const aiTemp = Number(aiRaw.temperature);
+  const aiTimeout = Number(aiRaw.timeoutMs);
+  const aiMaxHistory = Number(aiRaw.maxHistoryTurns);
+  const aiMaxTools = Number(aiRaw.maxToolRounds);
+  const ai = {
+    baseUrl: String(aiRaw.baseUrl || DEFAULT_AI_BASE_URL)
+      .trim()
+      .replace(/\/+$/, ""),
+    apiKey: aiRaw.apiKey !== undefined ? String(aiRaw.apiKey).trim() : "",
+    model: String(aiRaw.model || DEFAULT_AI_MODEL).trim() || DEFAULT_AI_MODEL,
+    ...(aiRaw.enableThinking !== undefined
+      ? { enableThinking: Boolean(aiRaw.enableThinking) }
+      : {}),
+    temperature: Number.isFinite(aiTemp) && aiTemp >= 0 && aiTemp <= 2 ? aiTemp : 0.1,
+    timeoutMs:
+      Number.isFinite(aiTimeout) && aiTimeout >= 3000 ? Math.floor(aiTimeout) : 30000,
+    maxHistoryTurns:
+      Number.isFinite(aiMaxHistory) && aiMaxHistory >= 0
+        ? Math.min(30, Math.floor(aiMaxHistory))
+        : 8,
+    maxToolRounds:
+      Number.isFinite(aiMaxTools) && aiMaxTools >= 1
+        ? Math.min(12, Math.floor(aiMaxTools))
+        : 6,
+  };
+
+  const rawWatch = Array.isArray(rawConfig.watch) ? rawConfig.watch : [];
+  if (rawWatch.length === 0 && !feishu.enabled) {
     throw new Error("未配置搜索条件 (watch)");
   }
 
-  const normalizedWatch = rawConfig.watch.map((search, idx) => {
+  const normalizedWatch = rawWatch.map((search, idx) => {
     if (!search || typeof search !== "object") {
       throw new Error(`第 ${idx + 1} 条监控条件无效`);
     }
@@ -187,14 +308,6 @@ export function validateAndNormalizeConfig(rawConfig) {
       ? 3
       : Math.max(0, Math.floor(Number(rawConfig.errorAlertThreshold) || 0));
 
-  const webRaw = rawConfig.web && typeof rawConfig.web === "object" ? rawConfig.web : {};
-  const web = {
-    enabled: Boolean(webRaw.enabled),
-    host: String(webRaw.host || "127.0.0.1").trim() || "127.0.0.1",
-    port: Number(webRaw.port) > 0 && Number(webRaw.port) <= 65535 ? Number(webRaw.port) : 18306,
-    password: webRaw.password !== undefined ? String(webRaw.password) : "",
-  };
-
   return {
     watch: normalizedWatch,
     notifications,
@@ -207,7 +320,8 @@ export function validateAndNormalizeConfig(rawConfig) {
     errorAlertThreshold,
     notifyOnStart:
       rawConfig.notifyOnStart === undefined ? true : Boolean(rawConfig.notifyOnStart),
-    web,
+    feishu,
+    ai,
   };
 }
 
@@ -250,8 +364,11 @@ export class TicketMonitor {
     this.configPath = path.resolve(options.configPath || "config.yml");
     this.cr = options.cr || ChinaRailway;
     this.notificationRegistry = options.notificationRegistry || Notifications;
+    this.sharedLarkClientProvider = options.sharedLarkClientProvider || null;
     this.config = null;
     this.notifications = [];
+    this.configHistory = [];
+    this.maxConfigHistory = 10;
     this.updateTimer = null;
     this.initialTimer = null;
     this.reloadDebounceTimer = null;
@@ -285,31 +402,35 @@ export class TicketMonitor {
     return false;
   }
 
-  buildConfigSummary(cfg, notificationInstances) {
+  buildConfigSummary(cfg = this.config, notificationInstances = this.notifications) {
     let summary = "当前配置文件：\n\n";
-    for (const search of cfg.watch) {
-      summary += `${formatDisplayDate(search.date)} ${search.from}→${search.to}\n`;
-      if (search.trains && search.trains.length) {
-        for (const train of search.trains) {
-          summary +=
-            "- " +
-            train.code +
-            " " +
-            (train.from ?? "(*)") +
-            "→" +
-            (train.to ?? "(*)") +
-            " " +
-            (train.seatCategory ? train.seatCategory.join("/") : "全部席别") +
-            " " +
-            (train.checkRoundTrip ? "[✓]" : "[×]") +
-            "查询全程票\n";
+    if (!cfg.watch || cfg.watch.length === 0) {
+      summary += "（当前暂无监控任务，可在飞书中发送提醒设置给 AI 添加）\n\n";
+    } else {
+      for (const search of cfg.watch) {
+        summary += `${formatDisplayDate(search.date)} ${search.from}→${search.to}\n`;
+        if (search.trains && search.trains.length) {
+          for (const train of search.trains) {
+            summary +=
+              "- " +
+              train.code +
+              " " +
+              (train.from ?? "(*)") +
+              "→" +
+              (train.to ?? "(*)") +
+              " " +
+              (train.seatCategory ? train.seatCategory.join("/") : "全部席别") +
+              " " +
+              (train.checkRoundTrip ? "[✓]" : "[×]") +
+              "查询全程票\n";
+          }
+        } else if (search.filter) {
+          summary += `- ${describeRouteFilter(search.filter)}\n`;
+        } else {
+          summary += "- 全部车次\n";
         }
-      } else if (search.filter) {
-        summary += `- ${describeRouteFilter(search.filter)}\n`;
-      } else {
-        summary += "- 全部车次\n";
+        summary += "\n";
       }
-      summary += "\n";
     }
 
     if (notificationInstances.length) {
@@ -331,16 +452,47 @@ export class TicketMonitor {
     return summary;
   }
 
-  instantiateNotifications(notificationConfigs) {
+  instantiateNotifications(notificationConfigs, fullConfig = this.config) {
     const instances = [];
+    const runtimeFeishu = resolveRuntimeFeishuConfig(fullConfig || {});
+
     for (const cfg of notificationConfigs || []) {
       const Ctor = this.notificationRegistry[cfg.type];
       if (!Ctor) {
         log.error(`未知的通知类型：${cfg.type}`);
         continue;
       }
+
+      let effectiveCfg = cfg;
+      if (cfg.type === "LarkApp") {
+        const receiveId = String(cfg.receiveId || "").trim();
+        if (!receiveId) {
+          log.warn(
+            "飞书应用推送尚未绑定 receiveId，请在飞书中向机器人发送「把余票推送发到这里」"
+          );
+          continue;
+        }
+        const resolvedAppId = String(cfg.appId || runtimeFeishu.appId || "").trim();
+        const resolvedAppSecret = String(cfg.appSecret || runtimeFeishu.appSecret || "").trim();
+        const resolvedDomain = cfg.domain || runtimeFeishu.domain;
+        const sharedClient =
+          !cfg.appId &&
+          !cfg.appSecret &&
+          typeof this.sharedLarkClientProvider === "function"
+            ? this.sharedLarkClientProvider()
+            : null;
+        effectiveCfg = {
+          ...cfg,
+          receiveId,
+          appId: resolvedAppId,
+          appSecret: resolvedAppSecret,
+          domain: resolvedDomain,
+          ...(sharedClient ? { client: sharedClient } : {}),
+        };
+      }
+
       try {
-        instances.push(new Ctor(cfg));
+        instances.push(new Ctor(effectiveCfg));
       } catch (e) {
         log.error("配置消息推送时发生错误：", e);
       }
@@ -367,7 +519,10 @@ export class TicketMonitor {
     }
 
     const nextConfig = validateAndNormalizeConfig(parsed);
-    const nextNotifications = this.instantiateNotifications(nextConfig.notifications);
+    const nextNotifications = this.instantiateNotifications(
+      nextConfig.notifications,
+      nextConfig
+    );
 
     // 仅在校验与实例化成功后再替换当前生效配置
     for (const oldNotification of this.notifications) {
@@ -432,13 +587,40 @@ export class TicketMonitor {
     }
   }
 
-  saveConfig(nextRawConfig, { notify = false } = {}) {
+  getBackupPath() {
+    return `${this.configPath}.bak`;
+  }
+
+  saveConfig(nextRawConfig, { notify = false, recordHistory = true } = {}) {
     const normalized = validateAndNormalizeConfig(nextRawConfig);
     const yamlContent = yaml.dump(normalized, {
       lineWidth: 120,
       noRefs: true,
       quotingType: '"',
     });
+
+    if (recordHistory) {
+      if (this.config) {
+        this.configHistory.push(structuredClone(this.config));
+        if (this.configHistory.length > this.maxConfigHistory) {
+          this.configHistory.splice(0, this.configHistory.length - this.maxConfigHistory);
+        }
+      }
+      if (fs.existsSync(this.configPath)) {
+        try {
+          const prevYaml = fs.readFileSync(this.configPath, "utf8");
+          const bakPath = this.getBackupPath();
+          fs.writeFileSync(bakPath, prevYaml, { encoding: "utf8", mode: 0o600 });
+          try {
+            fs.chmodSync(bakPath, 0o600);
+          } catch {
+            // ignore on Windows
+          }
+        } catch (err) {
+          log.warn("写入配置备份失败：", err.message || err);
+        }
+      }
+    }
 
     const tmpPath = `${this.configPath}.tmp`;
     this.suppressNextWatchEvent = true;
@@ -454,11 +636,108 @@ export class TicketMonitor {
     return this.config;
   }
 
+  canUndoConfig() {
+    return this.configHistory.length > 0 || fs.existsSync(this.getBackupPath());
+  }
+
+  undoLastConfig({ notify = false } = {}) {
+    let previous = null;
+    let source = "memory";
+
+    if (this.configHistory.length > 0) {
+      previous = this.configHistory.pop();
+    } else {
+      const bakPath = this.getBackupPath();
+      if (fs.existsSync(bakPath)) {
+        source = "backup_file";
+        const rawBak = fs.readFileSync(bakPath, "utf8");
+        previous = validateAndNormalizeConfig(yaml.load(rawBak));
+        try {
+          fs.unlinkSync(bakPath);
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+    }
+
+    if (!previous) {
+      throw new Error("当前没有可撤销的历史配置记录");
+    }
+
+    // 保留当前生效的飞书与 AI 凭据，防止撤销导致机器人断开连接
+    const restored = {
+      ...previous,
+      feishu: this.config?.feishu ? structuredClone(this.config.feishu) : previous.feishu,
+      ai: this.config?.ai ? structuredClone(this.config.ai) : previous.ai,
+    };
+
+    this.saveConfig(restored, { notify, recordHistory: false });
+    return {
+      source,
+      config: this.config,
+      summary: this.buildConfigSummary(this.config, this.notifications),
+    };
+  }
+
+  getSanitizedConfig() {
+    if (!this.config) return null;
+    const notifications = (this.config.notifications || []).map((n) => {
+      const item = { type: n.type };
+      if (n.type === "LarkApp") {
+        item.receiveIdType = n.receiveIdType || "chat_id";
+        item.bound = Boolean(String(n.receiveId || "").trim());
+      } else if (n.type === "Lark") {
+        item.bound = Boolean(String(n.webhook || "").trim());
+        item.hasSecret = Boolean(String(n.secret || "").trim());
+      } else if (n.type === "Telegram") {
+        item.bound = Boolean(n.botToken && n.chatId);
+      } else if (n.type === "WechatWork") {
+        item.bound = Boolean(String(n.webhook || "").trim());
+      } else if (n.type === "Bark") {
+        item.bound = Boolean(String(n.deviceKey || "").trim());
+      } else if (n.type === "SMTP") {
+        item.bound = Boolean(n.host && n.user && n.pass && n.to);
+        if (n.to) item.to = n.to;
+      }
+      return item;
+    });
+
+    const rtAi = resolveRuntimeAiConfig(this.config);
+    const rtFeishu = resolveRuntimeFeishuConfig(this.config);
+
+    return {
+      watch: structuredClone(this.config.watch),
+      interval: this.config.interval,
+      delay: this.config.delay,
+      notifyOnChangeOnly: this.config.notifyOnChangeOnly,
+      mergeNotifications: this.config.mergeNotifications,
+      errorAlertThreshold: this.config.errorAlertThreshold,
+      notifyOnStart: this.config.notifyOnStart,
+      notifications,
+      feishu: {
+        enabled: rtFeishu.enabled,
+        domain: rtFeishu.domain,
+        requireMentionInGroup: rtFeishu.requireMentionInGroup,
+        hasAllowedUsers: rtFeishu.allowedUsers.length > 0,
+        hasAllowedChats: rtFeishu.allowedChats.length > 0,
+      },
+      ai: {
+        model: rtAi.model,
+        maxHistoryTurns: rtAi.maxHistoryTurns,
+        maxToolRounds: rtAi.maxToolRounds,
+      },
+      canUndo: this.canUndoConfig(),
+    };
+  }
+
   async sendMsg(msg, targetNotifications = this.notifications) {
     const results = [];
     for (const notification of targetNotifications) {
       let payload = msg;
-      if (notification.info.name === "飞书推送") {
+      if (
+        notification.info.name === "飞书推送" ||
+        notification.info.name === "飞书应用推送"
+      ) {
         payload = `[车票监控]\n🕒 时间：${msg.time}\n📝 内容：${msg.content}`;
       } else if (notification.info.name === "Telegram推送") {
         payload = `🚄 *车票监控*\n\n🕒 *时间：* ${msg.time}\n📝 *内容：* ${msg.content}`;
@@ -490,7 +769,7 @@ export class TicketMonitor {
 
   async testNotifications(customConfigs = null) {
     const targets = customConfigs
-      ? this.instantiateNotifications(customConfigs)
+      ? this.instantiateNotifications(customConfigs, this.config)
       : this.notifications;
     if (!targets.length) {
       throw new Error("未配置任何有效的推送通知渠道");
@@ -778,6 +1057,13 @@ export class TicketMonitor {
   async update({ force = false } = {}) {
     if (!this.config) return;
     if (this.paused && !force) return;
+    if (!this.config.watch || this.config.watch.length === 0) {
+      this.latestSnapshot = [];
+      this.lastCheckAt = time();
+      this.scheduleNextTimestamp();
+      log.info("当前监控列表为空，等待通过飞书发送提醒设置");
+      return;
+    }
     if (this.isChecking) {
       log.warn("上一轮余票查询尚未结束，跳过本次重复触发");
       return;
