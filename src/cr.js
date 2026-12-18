@@ -22,9 +22,10 @@ class ChinaRailway {
   // 初始化定时清理
   static {
     // 定期清理过期缓存
-    setInterval(() => {
+    const timer = setInterval(() => {
       this.cleanExpiredCache();
     }, this.cacheConfig.cleanupInterval);
+    timer.unref?.();
   }
 
   // 设置缓存
@@ -115,7 +116,11 @@ class ChinaRailway {
     retries = this.retryConfig.maxRetries
   ) {
     try {
-      const response = await fetch(url, options);
+      const fetchOptions = {
+        ...options,
+        signal: options.signal ?? AbortSignal.timeout(15000),
+      };
+      const response = await fetch(url, fetchOptions);
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}: ${response.statusText}`);
       }
@@ -171,7 +176,8 @@ class ChinaRailway {
     });
   }
 
-  static async checkTickets(date, from, to, delay) {
+  static async checkTickets(date, from, to, delay, options = {}) {
+    const { bypassCache = false } = options;
     if (
       moment().isSameOrAfter(moment(date, "YYYYMMDD").add(1, "days")) ||
       moment().add(15, "days").isBefore(moment(date, "YYYYMMDD"))
@@ -179,11 +185,17 @@ class ChinaRailway {
       throw new Error("日期需为0~15天内");
     }
 
+    if (!from || !to) {
+      throw new Error("出发站或到达站电报码无效");
+    }
+
     const cacheKey = date + from + to;
-    const cachedData = this.getCache(cacheKey);
-    if (cachedData) {
-      console.log(`使用缓存数据: ${cacheKey}`);
-      return cachedData;
+    if (!bypassCache) {
+      const cachedData = this.getCache(cacheKey);
+      if (cachedData) {
+        console.log(`使用缓存数据: ${cacheKey}`);
+        return cachedData;
+      }
     }
 
     if (delay) {
@@ -215,6 +227,37 @@ class ChinaRailway {
     console.log(`缓存新数据: ${cacheKey}`);
 
     return data;
+  }
+
+  static async queryTrains(date, fromName, toName, options = {}) {
+    const fromCode = await this.getStationCode(fromName);
+    if (!fromCode) {
+      throw new Error(`未找到出发站：${fromName}`);
+    }
+    const toCode = await this.getStationCode(toName);
+    if (!toCode) {
+      throw new Error(`未找到到达站：${toName}`);
+    }
+
+    const data = await this.checkTickets(date, fromCode, toCode, null, options);
+    const rows = data?.data?.result || [];
+    const trains = [];
+    for (const row of rows) {
+      const info = this.parseTrainInfo(row);
+      trains.push({
+        code: info.station_train_code,
+        from: (await this.getStationName(info.from_station_telecode)) || info.from_station_telecode,
+        to: (await this.getStationName(info.to_station_telecode)) || info.to_station_telecode,
+        startTime: info.start_time,
+        arriveTime: info.arrive_time,
+        lishi: info.lishi,
+        buttonTextInfo: info.buttonTextInfo,
+        canWebBuy: info.canWebBuy,
+        seatTypes: info.seat_types,
+        tickets: info.tickets,
+      });
+    }
+    return trains;
   }
 
   static parseTrainInfo(str) {

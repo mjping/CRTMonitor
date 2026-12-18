@@ -6,7 +6,7 @@ watch:
   - # 基础信息
     from: "上海" # 起点站（包含同城站）
     to: "北京" # 终点站（包含同城站）
-    date: "20241001" # 日期（YYYYMMDD 格式）
+    date: "20261231" # 日期（YYYYMMDD 格式）
 
     # 车次列表（可选）- 不填时默认为全部车次
     trains:
@@ -22,37 +22,29 @@ notifications:
   - # 飞书推送
     type: "Lark"
     webhook: "https://open.feishu.cn/open-apis/bot/v2/hook/xxxxxxxxxx" # 飞书机器人 Webhook URL
-    secret: "xxxxxxxxxx" # 签名密钥（可选，启用签名校验时填写）
-
-  - # Telegram推送
-    type: "Telegram"
-    botToken: "xxxxxxxxxx:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" # Telegram机器人Token
-    chatId: "xxxxxxxxxx" # 接收消息的Chat ID
-
-  - # 企业微信推送
-    type: "WechatWork"
-    webhook: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxxxxxxxxx" # 企业微信机器人 Webhook URL
-
-  - # Bark推送
-    type: "Bark"
-    deviceKey: "xxxxxxxxxx" # Bark 设备密钥
-    serverUrl: "https://api.day.app" # 服务器地址（可选，默认官方服务器）
-    group: "火车票监控" # 推送分组（可选）
-    sound: "default" # 推送声音（可选）
-    level: "active" # 推送级别（可选）
-
-  - # SMTP邮件推送
-    type: "SMTP"
-    host: "smtp.gmail.com" # SMTP服务器地址
-    port: 587 # SMTP端口号
-    user: "your-email@gmail.com" # 邮箱用户名
-    pass: "your-app-password" # 邮箱密码或应用密码
-    to: "recipient@example.com" # 收件人邮箱地址
-    from: "12306监控 <your-email@gmail.com>" # 发件人显示名称（可选）
-    secure: false # 安全连接类型（可选）
+    # secret: "xxxxxxxxxx" # 签名密钥（可选，启用签名校验时填写）
 
 # 刷新间隔（分钟，可选，默认 15 分钟）
-interval: 15
+interval: 2
 
 # 访问延迟（秒，可选，默认 5 秒）
 delay: 5
+
+# 仅在余票状态变化时推送（无票→有票 / 余票数变化，默认 true，避免重复刷屏）
+notifyOnChangeOnly: true
+
+# 同轮多趟车次有票时合并为一条通知推送（默认 true）
+mergeNotifications: true
+
+# 连续查询失败达到该次数才推送报错提醒（默认 3；设为 0 关闭报错推送）
+errorAlertThreshold: 3
+
+# 启动 / 热重载配置时是否推送当前配置确认消息（默认 true）
+notifyOnStart: true
+
+# 轻量 Web 管理面板配置（可选，默认关闭）
+web:
+  enabled: false
+  host: "127.0.0.1"
+  port: 18306
+  password: "" # 绑定 0.0.0.0 时强烈建议设置强密码

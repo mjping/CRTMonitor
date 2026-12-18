@@ -5,7 +5,10 @@
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
+    "monitor": "node src/index.js --monitor",
+    "web": "node src/index.js --monitor --web",
     "cli": "node src/cli.js",
+    "test": "node --test",
     "build-win": "npm run build-pack && npm run build-generate-blob && npm run build-inject-win",
     "build-pack": "esbuild src/index.js --bundle --platform=node --outfile=dist/bundle.cjs",
     "build-generate-blob": "node --experimental-sea-config sea-config.json",
